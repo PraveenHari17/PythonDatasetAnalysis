@@ -37,11 +37,14 @@ def read_rows(path, header):
                         raise ValueError(f"{location} requires a printable {field}")
                     continue
                 value = fields[i]
-                if not value.isascii() or not value.isdecimal() or int(value) <= 0:
-                    raise ValueError(
-                        f"{location} requires a positive integer for {field}"
-                    )
+                # A report under review can contain a negative or zero net.
+                signed = field == "net_cents"
+                digits = value[1:] if signed and value[0] in "+-" else value
+                if not digits.isascii() or not digits.isdecimal():
+                    raise ValueError(f"{location} requires an integer for {field}")
                 fields[i] = int(value)
+                if not signed and fields[i] <= 0:
+                    raise ValueError(f"{location} requires a positive {field}")
             yield fields
 
 
@@ -100,6 +103,44 @@ def analyze(directory: Path, *, include_rows: bool = False) -> dict:
         return report
 
 
+def compare_orders(orders, path: Path) -> dict:
+    """Check both directions so a missing order cannot hide behind a matching total."""
+    expected = {row["order_id"]: row["net_cents"] for row in orders}
+    reported = {}
+    for order_id, amount in read_rows(path, ["order_id", "net_cents"]):
+        if order_id in reported:
+            raise ValueError(f"{path.name} repeats order {order_id}")
+        reported[order_id] = amount
+
+    differences = []
+    for order_id in sorted(expected.keys() | reported.keys()):
+        if order_id not in reported:
+            status = "missing"
+        elif order_id not in expected:
+            status = "unexpected"
+        elif expected[order_id] != reported[order_id]:
+            status = "mismatch"
+        else:
+            continue
+        differences.append(
+            {
+                "order_id": order_id,
+                "status": status,
+                "expected_cents": expected.get(order_id),
+                "reported_cents": reported.get(order_id),
+            }
+        )
+
+    expected_total = sum(expected.values())
+    reported_total = sum(reported.values())
+    return {
+        "expected_total_cents": expected_total,
+        "reported_total_cents": reported_total,
+        "difference_cents": reported_total - expected_total,
+        "differences": differences,
+    }
+
+
 def dollars(cents):
     whole, fraction = divmod(abs(cents), 100)
     return f"{'-' if cents < 0 else ''}${whole:,}.{fraction:02d}"
@@ -120,6 +161,28 @@ def print_report(report):
     )
 
 
+def print_comparison(comparison):
+    def display(cents):
+        return dollars(cents) if cents is not None else "--"
+
+    print(
+        f"Expected {dollars(comparison['expected_total_cents'])} | "
+        f"Reported {dollars(comparison['reported_total_cents'])} | "
+        f"Difference {dollars(comparison['difference_cents'])} (CAD)"
+    )
+    differences = comparison["differences"]
+    if not differences:
+        print("All orders match.")
+        return
+    width = max(5, max(len(row["order_id"]) for row in differences))
+    print(f"{'Order':<{width}}  {'Status':<10} {'Expected':>12} {'Reported':>12}")
+    for row in differences:
+        print(
+            f"{row['order_id']:<{width}}  {row['status']:<10} "
+            f"{display(row['expected_cents']):>12} {display(row['reported_cents']):>12}"
+        )
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -132,16 +195,29 @@ def main():
     parser.add_argument(
         "--json", action="store_true", help="Emit totals and source rows as JSON"
     )
+    parser.add_argument(
+        "--compare",
+        type=Path,
+        metavar="FILE",
+        help="Check reported order_id,net_cents against source orders. Exit 1 on differences.",
+    )
     args = parser.parse_args()
     try:
         report = analyze(args.directory, include_rows=args.json)
-    except (OSError, ValueError, sqlite3.Error) as exc:
+        if args.compare:
+            report["comparison"] = compare_orders(report["orders"], args.compare)
+    except (OSError, ValueError, sqlite3.Error, csv.Error) as exc:
         parser.error(str(exc))
     if args.json:
         print(json.dumps(report, indent=2))
+    elif args.compare:
+        print_comparison(report["comparison"])
     else:
         print_report(report)
+    if args.compare and report["comparison"]["differences"]:
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

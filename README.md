@@ -38,6 +38,33 @@ For **A100**, two sales lines and two refunds create four pairs. Both sales and 
 
 [The fix](reconcile.sql) sums each table separately by order ID, then joins the two results. A left join keeps A102 even though it has no refunds. The query also predicts the raw join's result from the row counts, so it can diagnose the error without building every pair. A regression test runs the raw join on the sample to check that prediction.
 
+## Can the total match while individual orders are wrong?
+
+Yes. In a separate [synthetic export](sample/reported.csv), A100 is $5 too high and A101 is $5 too low. Both systems show $210, so a check on total revenue alone would pass.
+
+```sh
+python reconcile.py --compare sample/reported.csv
+```
+
+```text
+Expected $210.00 | Reported $210.00 | Difference $0.00 (CAD)
+Order  Status         Expected     Reported
+A100   mismatch         $95.00      $100.00
+A101   mismatch         $75.00       $70.00
+```
+
+The command exits with **1** because two orders disagree. To see it pass, copy the export and change A100 to `9500` and A101 to `7500`, then compare the corrected file.
+
+Use the header `order_id,net_cents` with one row per order and signed integer cents. The check compares IDs in both directions, regardless of row order. A missing order and a reported zero are different. Duplicate IDs make the export ambiguous and fail validation.
+
+For a pipeline, add `--json` and read `comparison.differences`. Each entry gives the order ID, status (`missing`, `unexpected` or `mismatch`), and expected and reported amounts. An absent amount is `null`. The signed total difference is reported minus expected. [CLI tests](test_compare.py) cover the three exit codes.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every order matches. |
+| 1 | The input is valid and at least one order differs. |
+| 2 | A file or argument is invalid. Errors go to standard error. |
+
 ## Try another batch
 
 Put two UTF-8 CSV files in the same directory, using these exact headers.
