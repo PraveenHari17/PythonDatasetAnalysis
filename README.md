@@ -2,7 +2,7 @@
 
 A shop sold $240 of goods and refunded $30. Joining the two CSVs on order ID and summing the result reports **$300** in net sales. The correct answer is **$210**.
 
-[Explore the three orders](https://praveenhari17.github.io/order-audit/) · [Read the SQL](reconcile.sql) · [Review the tests](test_reconcile.py)
+[Explore the three orders](https://praveenhari17.github.io/order-audit/) · [Read the SQL](reconcile.sql) · [Compare query strategies](#how-many-rows-does-the-join-produce) · [Review the tests](test_reconcile.py)
 
 ## Reproduce the result
 
@@ -37,6 +37,29 @@ GROUP BY order_id;
 For **A100**, two sales lines and two refunds create four pairs. Both sales and both refunds count twice. For **A101**, one refund matches two lines, so the query subtracts $5 twice. The errors partially cancel, which makes a check of the grand total alone unreliable.
 
 [The fix](reconcile.sql) sums each table separately by order ID, then joins the two results. A left join keeps A102 even though it has no refunds. The query also predicts the raw join's result from the row counts, so it can diagnose the error without building every pair. A regression test runs the raw join on the sample to check that prediction.
+
+## How many rows does the join produce?
+
+Two batches can each contain 5,100 source rows and still produce very different joins. Run the [SQLite benchmark](benchmark.py) from the repository root to see why.
+
+```sh
+python benchmark.py
+```
+
+Each batch contains 100 synthetic orders. Every order has $100 in sales and $26 in refunds, so both queries must return $74 per order. Only the number of records making up each amount changes.
+
+| Lines per order | Refunds per order | Total source rows | Join rows before grouping | Join rows after grouping each input |
+| ---: | ---: | ---: | ---: | ---: |
+| 1 | 1 | 200 | 100 | 100 |
+| 50 | 1 | 5,100 | 5,000 | 100 |
+| 25 | 26 | 5,100 | 65,000 | 100 |
+
+The last two batches have the same input size. The raw join pairs each line with every refund on its order, so changing the split from 50 × 1 to 25 × 26 creates **13 times as many pairs**. Both strategies still return 100 orders.
+
+- [Join first](join_first.sql) uses `ROW_NUMBER()` to count each source ID once across the pairs. Two items can have the same price, so summing distinct prices would lose valid sales.
+- [Group first](reconcile.sql) joins one sales total to one refund total per order. This works because the report only needs order-level results.
+
+The benchmark checks every output column against the generated orders. It warms each query once, alternates execution order and reports the median of six runs including result retrieval. Setup and validation are outside the timer. The row counts describe the join results. Runtime also depends on sorting, grouping, hardware and SQLite version, so the [tests](test_benchmark.py) check counts and correctness without a speed threshold.
 
 ## Can the total match while individual orders are wrong?
 
