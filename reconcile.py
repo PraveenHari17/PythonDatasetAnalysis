@@ -6,6 +6,7 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 ROOT = Path(__file__).resolve().parent
 SCHEMA = """
@@ -48,7 +49,28 @@ def read_rows(path, header):
             yield fields
 
 
-def analyze(directory: Path, *, include_rows: bool = False) -> dict:
+def write_snapshot(db: sqlite3.Connection, destination: Path):
+    """Publish a finished database without ever replacing a previous export."""
+    # The backup source must have no open write transaction.
+    db.commit()
+    with TemporaryDirectory(dir=destination.parent, prefix=".reconcile-") as folder:
+        staged = Path(folder) / "report.sqlite"
+        with closing(sqlite3.connect(staged)) as output:
+            db.backup(output)
+        # An exclusive hard link also handles two writers racing for the same name.
+        try:
+            destination.hardlink_to(staged)
+        except FileExistsError as exc:
+            raise ValueError(f"Snapshot already exists: {destination}") from exc
+
+
+def analyze(
+    directory: Path,
+    *,
+    include_rows: bool = False,
+    compare: Path | None = None,
+    snapshot: Path | None = None,
+) -> dict:
     """Build an isolated report. A bad input invalidates the whole batch."""
     with closing(sqlite3.connect(":memory:")) as db:
         db.row_factory = sqlite3.Row
@@ -73,7 +95,11 @@ def analyze(directory: Path, *, include_rows: bool = False) -> dict:
             if orphan:
                 raise ValueError(f"Refund refers to unknown order {orphan[0]}")
             query = (ROOT / "reconcile.sql").read_text(encoding="utf-8")
-            orders = [dict(row) for row in db.execute(query)]
+            db.execute("CREATE VIEW order_totals AS " + query)
+            orders = [
+                dict(row)
+                for row in db.execute("SELECT * FROM order_totals ORDER BY order_id")
+            ]
         except (csv.Error, sqlite3.IntegrityError, OverflowError) as exc:
             raise ValueError(f"Invalid input: {exc}") from exc
         except sqlite3.OperationalError as exc:
@@ -100,6 +126,10 @@ def analyze(directory: Path, *, include_rows: bool = False) -> dict:
                 dict(row)
                 for row in db.execute("SELECT * FROM refunds ORDER BY refund_id")
             ]
+        if compare is not None:
+            report["comparison"] = compare_orders(orders, compare)
+        if snapshot is not None:
+            write_snapshot(db, snapshot)
         return report
 
 
@@ -201,11 +231,20 @@ def main():
         metavar="FILE",
         help="Check reported order_id,net_cents against source orders. Exit 1 on differences.",
     )
+    parser.add_argument(
+        "--snapshot",
+        type=Path,
+        metavar="FILE",
+        help="Save validated inputs and the order_totals view in a new SQLite file.",
+    )
     args = parser.parse_args()
     try:
-        report = analyze(args.directory, include_rows=args.json)
-        if args.compare:
-            report["comparison"] = compare_orders(report["orders"], args.compare)
+        report = analyze(
+            args.directory,
+            include_rows=args.json,
+            compare=args.compare,
+            snapshot=args.snapshot,
+        )
     except (OSError, ValueError, sqlite3.Error, csv.Error) as exc:
         parser.error(str(exc))
     if args.json:

@@ -2,7 +2,7 @@
 
 A shop sold $240 of goods and refunded $30. Joining the two CSVs on order ID and summing the result reports **$300** in net sales. The correct answer is **$210**.
 
-[Explore the three orders](https://praveenhari17.github.io/order-audit/) · [Read the SQL](reconcile.sql) · [Compare query strategies](#how-many-rows-does-the-join-produce) · [Review the tests](test_reconcile.py)
+[Explore the three orders](https://praveenhari17.github.io/order-audit/) · [Read the SQL](reconcile.sql) · [Query a snapshot](#query-a-snapshot) · [Compare query strategies](#how-many-rows-does-the-join-produce) · [Review the tests](test_reconcile.py)
 
 ## Reproduce the result
 
@@ -105,6 +105,27 @@ python reconcile.py --json > report.json
 The second command exports the bundled sample, including source rows and totals in cents. Add the directory argument to export another batch.
 
 The [loader](reconcile.py) rejects missing fields, duplicate keys, unknown orders, refunds above an order's gross sales, and nonpositive or fractional quantities and cents. It creates a fresh in-memory database for each run. Use small batches in a single currency. This example treats net sales as line totals less refunds and excludes taxes, shipping and exchange rates.
+
+## Query a snapshot
+
+Save the sample as a standalone SQLite database to investigate the $90 discrepancy after the CLI exits.
+
+```sh
+python reconcile.py --snapshot audit.sqlite
+```
+
+Open `audit.sqlite` in a SQLite client and run this query. The `order_totals` view uses the same [SQL](reconcile.sql) as the CLI. The `lines` and `refunds` tables let you trace each amount back to its source.
+
+```sql
+SELECT order_id, net_cents, naive_net_cents - net_cents AS error_cents
+FROM order_totals
+WHERE naive_net_cents <> net_cents
+ORDER BY ABS(naive_net_cents - net_cents) DESC, order_id;
+```
+
+The two rows explain the difference in cents. A100 contributes +9,500 and A101 contributes −500.
+
+Each export needs a new filename on a filesystem that supports hard links. The CLI validates the batch and finishes the backup before making the file visible. Existing files stay intact. Invalid input produces no snapshot. With `--compare`, a valid report that disagrees still saves the source database and exits with code 1. The external report stays out of the database. [Snapshot tests](test_snapshot.py) cover these cases.
 
 ## Original CSV explorer
 
