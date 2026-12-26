@@ -127,13 +127,19 @@ The two rows explain the difference in cents. A100 contributes +9,500 and A101 c
 
 Each export needs a new filename on a filesystem that supports hard links. The CLI validates the batch and finishes the backup before making the file visible. Existing files stay intact. Invalid input produces no snapshot. With `--compare`, a valid report that disagrees still saves the source database and exits with code 1. The external report stays out of the database. [Snapshot tests](test_snapshot.py) cover these cases.
 
-## Original CSV explorer
+## Trace an order in the source CSVs
 
-For an interactive search and bar chart of the separate [people sample](data.csv), run the following from the repository root in a desktop environment.
+Use the [CSV explorer](main.py) to inspect A100 before the join. Search uses only the Python standard library.
 
 ```sh
-python -m pip install pandas matplotlib
-python main.py
+python main.py sample/lines.csv --search A100
+python main.py sample/refunds.csv --search A100
 ```
 
-Try searching for `engineer` or plotting the `Occupation` column.
+The first command finds two sales lines and the second finds two refunds. Joining them on order ID creates the four pairs behind A100's $95 error.
+
+Search checks each field for a literal, case-insensitive substring. It reads one record at a time and emits UTF-8 CSV with the header, even when no rows match. A record appears once if several fields match. Keeping values as text preserves IDs like `001` and codes like `NA`. The [tests](test_explorer.py) also cover quoted commas, multiline fields and punctuation such as `[`.
+
+Use unique, nonblank column names. Invalid input exits with code 2. A malformed row can occur after earlier matches have been printed, so check the exit code before using redirected output.
+
+Run `python main.py sample/lines.csv` for the interactive menu, or `python main.py` for the bundled [people sample](data.csv). The chart option requires `python -m pip install matplotlib` and a graphical desktop. Try plotting `order_id` to see how many lines each order contains.

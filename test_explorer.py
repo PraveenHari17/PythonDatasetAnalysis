@@ -1,0 +1,84 @@
+"""Exercise the CSV explorer from outside the repository without site packages."""
+
+import csv
+import io
+import subprocess
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+SCRIPT = Path(__file__).resolve().with_name("main.py")
+
+
+class ExplorerTests(unittest.TestCase):
+    def setUp(self):
+        temp = TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.source = Path(temp.name) / "sample data.csv"
+
+    def run_cli(self, *args, stdin="", code=0):
+        result = subprocess.run(
+            [sys.executable, "-B", "-S", "-X", "utf8", str(SCRIPT), *args],
+            cwd=self.source.parent,
+            input=stdin,
+            capture_output=True,
+            encoding="utf-8",
+            check=False,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, code, result.stderr)
+        self.assertNotIn("Traceback", result.stderr)
+        if code:
+            self.assertTrue(result.stderr.strip())
+        return result.stdout
+
+    def search(self, query):
+        output = self.run_cli(self.source.name, "--search", query)
+        return list(csv.reader(io.StringIO(output)))
+
+    def test_default_file_resolves_from_script_directory(self):
+        output = self.run_cli("--search", "eNGINEer")
+        rows = list(csv.reader(io.StringIO(output)))
+        self.assertEqual(rows[0], ["Name", "Age", "Occupation"])
+        self.assertEqual([row[-1] for row in rows[1:]], ["Engineer"])
+
+    def test_literal_matches_preserve_csv_fields_and_emit_each_row_once(self):
+        self.source.write_text(
+            'id,note,region,flag\n001,"[Café, north\nlevel 2",NA,[café\n002,Beta,,ok\n',
+            encoding="utf-8-sig",
+            newline="",
+        )
+        header = ["id", "note", "region", "flag"]
+        self.assertEqual(
+            self.search("[CAFÉ"),
+            [header, ["001", "[Café, north\nlevel 2", "NA", "[café"]],
+        )
+        self.assertEqual(self.search("beta"), [header, ["002", "Beta", "", "ok"]])
+        self.assertEqual(self.search("."), [header])
+
+    def test_bad_input_returns_a_cli_error(self):
+        for contents in (
+            "",
+            "id,\n",
+            "id,id\n",
+            "a,b\n1\n",
+            "a,b\n1,2,3\n",
+            'a,b\n1,"unfinished\n',
+        ):
+            with self.subTest(contents=contents):
+                self.source.write_text(contents, encoding="utf-8")
+                self.run_cli(self.source.name, "--search", "1", code=2)
+        self.run_cli("missing.csv", "--search", "1", code=2)
+        self.run_cli("--search", "", code=2)
+
+    def test_unknown_chart_column_returns_to_search_without_plotting(self):
+        self.source.write_text("id,item\n042,Widget\n", encoding="utf-8")
+        output = self.run_cli(self.source.name, stdin="2\nunknown\n1\nwidget\n3\n")
+        self.assertIn("Widget", output)
+        self.assertIn("042", output)
+
+    def test_search_still_works_without_chart_dependencies(self):
+        self.source.write_text("id,item\n008,Box\n", encoding="utf-8")
+        output = self.run_cli(self.source.name, stdin="2\nitem\n1\n008\n3\n")
+        self.assertIn("008,Box", output)

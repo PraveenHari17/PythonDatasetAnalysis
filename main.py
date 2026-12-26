@@ -1,42 +1,110 @@
-import pandas as pd
-import matplotlib.pyplot as plt
+"""Explore a UTF-8 CSV interactively or stream matching records to standard output."""
+
+import argparse
+import csv
+import sys
+from collections import Counter
+from contextlib import contextmanager
+from pathlib import Path
+
+SAMPLE = Path(__file__).resolve().with_name("data.csv")
 
 
-data = pd.read_csv('data.csv')
+def checked_rows(reader, width):
+    for row in reader:
+        if not row:
+            continue
+        if len(row) != width:
+            raise ValueError(
+                f"Line {reader.line_num} has {len(row)} fields, expected {width}"
+            )
+        yield row
 
 
-def search_data(query):
-    return data[data.apply(lambda row: row.astype(str).str.contains(query, case=False).any(), axis=1)]
+@contextmanager
+def open_csv(path):
+    with path.open(encoding="utf-8-sig", newline="") as source:
+        reader = csv.reader(source, strict=True)
+        header = next(reader, None)
+        if not header or any(not name.strip() for name in header):
+            raise ValueError("Expected a header with a name for every column")
+        if len(set(header)) != len(header):
+            raise ValueError("Column names must be unique")
+        yield header, checked_rows(reader, len(header))
 
-# Function to visualize dataset
-def visualize_data(column):
-    plt.figure(figsize=(10, 6))
-    data[column].value_counts().plot(kind='bar')
-    plt.title(f'Distribution of {column}')
-    plt.xlabel(column)
-    plt.ylabel('Count')
+
+def search_data(path, query, output):
+    """Search individual fields as text and write each matching record once."""
+    if not query.strip():
+        raise ValueError("Enter a nonempty search term")
+    needle = query.casefold()
+    writer = csv.writer(output)
+    with open_csv(path) as (header, rows):
+        writer.writerow(header)
+        for row in rows:
+            if any(needle in cell.casefold() for cell in row):
+                writer.writerow(row)
+
+
+def visualize_data(path, column):
+    with open_csv(path) as (header, rows):
+        if column not in header:
+            raise ValueError(f"Choose a column from {', '.join(header)}")
+        index = header.index(column)
+        counts = Counter(row[index] for row in rows if row[index])
+    if not counts:
+        raise ValueError(f"No values to plot in {column}")
+    try:
+        import matplotlib.pyplot as plt
+    except ImportError as exc:
+        raise ValueError("For charts, run python -m pip install matplotlib") from exc
+
+    labels, values = zip(*counts.most_common(), strict=True)
+    fig, ax = plt.subplots(figsize=(10, 6))
+    ax.bar(labels, values)
+    ax.set(title=f"Distribution of {column}", xlabel=column, ylabel="Count")
+    ax.tick_params(axis="x", labelrotation=45)
+    fig.tight_layout()
     plt.show()
+    plt.close(fig)
 
-# Main function
-def main():
-    print("Dataset Analysis Tool")
+
+def explore(path):
+    with open_csv(path) as (header, _):
+        print(f"{path.name} | Columns: {', '.join(header)}")
     while True:
-        print("\nOptions:")
-        print("1. Search Data")
-        print("2. Visualize Data")
-        print("3. Exit")
-        choice = input("Enter your choice: ")
-        
-        if choice == '1':
-            query = input("Enter search query: ")
-            print(search_data(query))
-        elif choice == '2':
-            column = input("Enter column name to visualize: ")
-            visualize_data(column)
-        elif choice == '3':
-            break
+        print("\n1. Search data\n2. Visualize data\n3. Exit")
+        choice = input("Enter your choice: ").strip()
+        try:
+            if choice == "1":
+                search_data(path, input("Enter search query: "), sys.stdout)
+            elif choice == "2":
+                visualize_data(path, input("Column to plot: "))
+            elif choice == "3":
+                return
+            else:
+                print("Choose 1, 2 or 3.")
+        except ValueError as exc:
+            print(exc, file=sys.stderr)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("file", nargs="?", type=Path, default=SAMPLE)
+    parser.add_argument("--search", metavar="TEXT", help="Print literal matches as CSV")
+    args = parser.parse_args()
+    try:
+        if args.search is None:
+            explore(args.file)
         else:
-            print("Invalid choice, please try again.")
+            search_data(args.file, args.search, sys.stdout)
+    except EOFError:
+        return
+    except (OSError, ValueError, csv.Error) as exc:
+        parser.error(str(exc))
+
 
 if __name__ == "__main__":
+    # Let csv.writer handle line endings, including quoted newlines on Windows.
+    sys.stdout.reconfigure(encoding="utf-8", newline="")
     main()
