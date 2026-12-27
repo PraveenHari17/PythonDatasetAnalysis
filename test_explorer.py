@@ -57,6 +57,50 @@ class ExplorerTests(unittest.TestCase):
         self.assertEqual(self.search("beta"), [header, ["002", "Beta", "", "ok"]])
         self.assertEqual(self.search("."), [header])
 
+    def test_where_matches_only_the_named_field_and_exact_text(self):
+        self.source.write_text(
+            "order_id,note\nA100,yes\nA1000,no\nB200,A100\na100,no\n A100 ,no\n",
+            encoding="utf-8",
+        )
+        output = self.run_cli(self.source.name, "--where", "order_id", "A100")
+        self.assertEqual(output, "order_id,note\nA100,yes\n")
+
+    def test_where_preserves_empty_values_spaces_and_punctuation(self):
+        self.source.write_text("id,tag\n1,\n2, \n3,[.]\n4,.\n", encoding="utf-8")
+        for value, expected in [("", "1,"), (" ", "2, "), ("[.]", "3,[.]")]:
+            with self.subTest(value=value):
+                output = self.run_cli(self.source.name, "--where", "tag", value)
+                self.assertEqual(output, f"id,tag\n{expected}\n")
+
+    def test_composite_key_and_search_must_all_match(self):
+        self.source.write_text(
+            "order_id,line_id,note\nA100,01,Boxed\nA100,1,Box\nB200,01,Box\n",
+            encoding="utf-8",
+        )
+        args = (
+            self.source.name,
+            "--where",
+            "order_id",
+            "A100",
+            "--where",
+            "line_id",
+            "01",
+        )
+        header = "order_id,line_id,note\n"
+        expected = header + "A100,01,Boxed\n"
+        self.assertEqual(self.run_cli(*args), expected)
+        self.assertEqual(self.run_cli(*args, "--search", "bOx"), expected)
+        self.assertEqual(self.run_cli(*args, "--search", "absent"), header)
+
+    def test_unknown_filter_column_fails_before_any_csv_output(self):
+        for contents in ("id,item\n", "id,item\n1,Box\n"):
+            with self.subTest(contents=contents):
+                self.source.write_text(contents, encoding="utf-8")
+                output = self.run_cli(
+                    self.source.name, "--where", "missing", "1", code=2
+                )
+                self.assertEqual(output, "")
+
     def test_bad_input_returns_a_cli_error(self):
         for contents in (
             "",

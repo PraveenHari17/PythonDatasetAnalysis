@@ -129,16 +129,31 @@ Each export needs a new filename on a filesystem that supports hard links. The C
 
 ## Trace an order in the source CSVs
 
-Use the [CSV explorer](main.py) to inspect A100 before the join. Search uses only the Python standard library.
+Use the [CSV explorer](main.py) to inspect A100 before the join. A text search for `A100` can also find `A1000` or a mention in another field. For an audit, match the complete order ID in the correct column.
 
 ```sh
-python main.py sample/lines.csv --search A100
-python main.py sample/refunds.csv --search A100
+python main.py sample/lines.csv --where order_id A100
+python main.py sample/refunds.csv --where order_id A100
 ```
 
 The first command finds two sales lines and the second finds two refunds. Joining them on order ID creates the four pairs behind A100's $95 error.
 
-Search checks each field for a literal, case-insensitive substring. It reads one record at a time and emits UTF-8 CSV with the header, even when no rows match. A record appears once if several fields match. Keeping values as text preserves IDs like `001` and codes like `NA`. The [tests](test_explorer.py) also cover quoted commas, multiline fields and punctuation such as `[`.
+Line IDs repeat across orders. To find the second line of A100, use both parts of the key.
+
+```sh
+python main.py sample/lines.csv --where order_id A100 --where line_id 2
+```
+
+```csv
+order_id,line_id,quantity,unit_cents
+A100,2,1,5000
+```
+
+Every `--where` condition must match. The explorer compares raw fields, preserving case, spaces and leading zeros. For example, `001` and `1` are different IDs. If an ID contains surrounding spaces, include those spaces in the filter even though the reconciliation loader trims them on import.
+
+An unknown column fails before any output. Add `--search TEXT` to look for a literal, case-insensitive substring in any field of the selected rows, or use it alone to search the entire file.
+
+Both modes use only the Python standard library. They read one record at a time and emit UTF-8 CSV with the header, even when no rows match. The [tests](test_explorer.py) cover quoted commas, multiline fields and punctuation such as `[`.
 
 Use unique, nonblank column names. Invalid input exits with code 2. A malformed row can occur after earlier matches have been printed, so check the exit code before using redirected output.
 

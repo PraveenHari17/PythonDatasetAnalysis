@@ -33,16 +33,28 @@ def open_csv(path):
         yield header, checked_rows(reader, len(header))
 
 
-def search_data(path, query, output):
-    """Search individual fields as text and write each matching record once."""
-    if not query.strip():
+def search_data(path, query, output, *, where=()):
+    """Apply exact column filters before an optional substring search."""
+    if query is not None and not query.strip():
         raise ValueError("Enter a nonempty search term")
-    needle = query.casefold()
+    needle = query.casefold() if query is not None else None
     writer = csv.writer(output)
     with open_csv(path) as (header, rows):
+        # Resolve column names once, before emitting even the header.
+        positions = {name: i for i, name in enumerate(header)}
+        filters = []
+        for column, value in where:
+            if column not in positions:
+                raise ValueError(
+                    f"Unknown column {column!r}. Choose from {', '.join(header)}"
+                )
+            filters.append((positions[column], value))
+
         writer.writerow(header)
         for row in rows:
-            if any(needle in cell.casefold() for cell in row):
+            if filters and any(row[i] != value for i, value in filters):
+                continue
+            if needle is None or any(needle in cell.casefold() for cell in row):
                 writer.writerow(row)
 
 
@@ -91,13 +103,25 @@ def explore(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("file", nargs="?", type=Path, default=SAMPLE)
-    parser.add_argument("--search", metavar="TEXT", help="Print literal matches as CSV")
+    parser.add_argument(
+        "--search",
+        metavar="TEXT",
+        help="Find a case-insensitive substring in any field",
+    )
+    parser.add_argument(
+        "--where",
+        nargs=2,
+        metavar=("COLUMN", "VALUE"),
+        action="append",
+        default=[],
+        help="Match an exact, case-sensitive field. Repeat to require every match.",
+    )
     args = parser.parse_args()
     try:
-        if args.search is None:
+        if args.search is None and not args.where:
             explore(args.file)
         else:
-            search_data(args.file, args.search, sys.stdout)
+            search_data(args.file, args.search, sys.stdout, where=args.where)
     except EOFError:
         return
     except (OSError, ValueError, csv.Error) as exc:
