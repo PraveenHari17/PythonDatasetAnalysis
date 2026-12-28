@@ -2,7 +2,7 @@
 
 A shop sold $240 of goods and refunded $30. Joining the two CSVs on order ID and summing the result reports **$300** in net sales. The correct answer is **$210**.
 
-[Explore the three orders](https://praveenhari17.github.io/order-audit/) · [Read the SQL](reconcile.sql) · [Query a snapshot](#query-a-snapshot) · [Compare query strategies](#how-many-rows-does-the-join-produce) · [Review the tests](test_reconcile.py)
+[Explore the three orders](https://praveenhari17.github.io/order-audit/) · [Read the SQL](reconcile.sql) · [Query a snapshot](#query-a-snapshot) · [Compare query strategies](#how-many-rows-does-the-join-produce) · [Test the full pipeline](#test-the-full-pipeline)
 
 ## Reproduce the result
 
@@ -158,3 +158,16 @@ Both modes use only the Python standard library. They read one record at a time 
 Use unique, nonblank column names. Invalid input exits with code 2. A malformed row can occur after earlier matches have been printed, so check the exit code before using redirected output.
 
 Run `python main.py sample/lines.csv` for the interactive menu, or `python main.py` for the bundled [people sample](data.csv). The chart option requires `python -m pip install matplotlib` and a graphical desktop. Try plotting `order_id` to see how many lines each order contains.
+
+## Test the full pipeline
+
+```sh
+python -m unittest -v test_pipeline
+```
+
+The [end-to-end tests](test_pipeline.py) filter all three sample CSVs by order ID, run the reconciliation CLI and reopen the SQLite snapshot read-only. They check that the saved view agrees with the JSON output and that the amounts match the sample.
+
+- **A100** has two lines and two refunds. The raw join gives $190, the correct net is $95 and the external report says $100. The test expects exit code 1 for the $5 discrepancy.
+- **A102** has no refunds. The filter writes a header-only refunds file, the left join keeps the $40 sale and the comparison exits with code 0.
+
+The [GitHub Actions workflow](.github/workflows/tests.yml) runs the full suite on Linux and Windows for pushes and pull requests to `main`.
