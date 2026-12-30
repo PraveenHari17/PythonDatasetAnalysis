@@ -1,4 +1,4 @@
-"""Explore a UTF-8 CSV interactively or stream matching records to standard output."""
+"""Explore a UTF-8 CSV or filter records to standard output or a new file."""
 
 import argparse
 import csv
@@ -6,6 +6,8 @@ import sys
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+
+from exports import staged_export
 
 SAMPLE = Path(__file__).resolve().with_name("data.csv")
 
@@ -31,6 +33,18 @@ def open_csv(path):
         if len(set(header)) != len(header):
             raise ValueError("Column names must be unique")
         yield header, checked_rows(reader, len(header))
+
+
+@contextmanager
+def csv_output(destination: Path | None):
+    if destination is None:
+        yield sys.stdout
+        return
+    with (
+        staged_export(destination) as staged,
+        staged.open("w", encoding="utf-8", newline="") as output,
+    ):
+        yield output
 
 
 def search_data(path, query, output, *, where=()):
@@ -116,12 +130,21 @@ def main():
         default=[],
         help="Match an exact, case-sensitive field. Repeat to require every match.",
     )
+    parser.add_argument(
+        "--output",
+        type=Path,
+        metavar="FILE",
+        help="Save matches to a new CSV file after checking all input rows.",
+    )
     args = parser.parse_args()
     try:
         if args.search is None and not args.where:
+            if args.output is not None:
+                parser.error("--output requires --search or --where")
             explore(args.file)
         else:
-            search_data(args.file, args.search, sys.stdout, where=args.where)
+            with csv_output(args.output) as output:
+                search_data(args.file, args.search, output, where=args.where)
     except EOFError:
         return
     except (OSError, ValueError, csv.Error) as exc:

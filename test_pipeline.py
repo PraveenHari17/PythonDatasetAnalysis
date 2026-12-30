@@ -32,11 +32,16 @@ class OrderAuditTests(unittest.TestCase):
 
     def audit_order(self, order_id, *, exit_code):
         for name in ("lines.csv", "refunds.csv", "reported.csv"):
-            # Only save a completed export. Preserve the CSV writer's line endings.
-            data = self.run_cli(
-                "main.py", ROOT / "sample" / name, "--where", "order_id", order_id
+            stdout = self.run_cli(
+                "main.py",
+                ROOT / "sample" / name,
+                "--where",
+                "order_id",
+                order_id,
+                "--output",
+                name,
             )
-            (self.folder / name).write_bytes(data)
+            self.assertEqual(stdout, b"")
 
         snapshot = self.folder / "audit.sqlite"
         output = self.run_cli(

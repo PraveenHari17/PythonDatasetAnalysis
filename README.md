@@ -166,9 +166,24 @@ An unknown column fails before any output. Add `--search TEXT` to look for a lit
 
 Both modes use only the Python standard library. They read one record at a time and emit UTF-8 CSV with the header, even when no rows match. The [tests](test_explorer.py) cover quoted commas, multiline fields and punctuation such as `[`.
 
-Use unique, nonblank column names. Invalid input exits with code 2. A malformed row can occur after earlier matches have been printed, so check the exit code before using redirected output.
+Use unique, nonblank column names. Invalid input exits with code 2. A malformed row can occur after earlier matches have been printed, so check the exit code before using streamed output.
 
 Run `python main.py sample/lines.csv` for the interactive menu, or `python main.py` for the bundled [people sample](data.csv). The chart option requires `python -m pip install matplotlib` and a graphical desktop. Try plotting `order_id` to see how many lines each order contains.
+
+### Save a filtered batch
+
+Use `--output FILE` with `--where` or `--search` when another tool will read the CSV. To audit A100 on its own, start with a new folder and run each command only if the previous one succeeded.
+
+```sh
+mkdir a100
+python main.py sample/lines.csv --where order_id A100 --output a100/lines.csv
+python main.py sample/refunds.csv --where order_id A100 --output a100/refunds.csv
+python reconcile.py a100
+```
+
+The two files contain two sales lines and two refunds. The audit reports $95 net and $190 from the raw join.
+
+Shell redirection can leave a partial CSV if the last row is malformed. With `--output`, the explorer writes matches to a temporary file as it reads. After the last row passes validation, it closes the file and creates a hard link at the requested path. Each file appears complete or stays absent. An existing file stays intact, even if [two writers race](test_exports.py). This requires a filesystem that supports hard links, just like [SQLite snapshots](#query-a-snapshot).
 
 ## Test the full pipeline
 

@@ -6,7 +6,8 @@ import json
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from tempfile import TemporaryDirectory
+
+from exports import staged_export
 
 ROOT = Path(__file__).resolve().parent
 SCHEMA = """
@@ -53,15 +54,11 @@ def write_snapshot(db: sqlite3.Connection, destination: Path):
     """Publish a finished database without ever replacing a previous export."""
     # The backup source must have no open write transaction.
     db.commit()
-    with TemporaryDirectory(dir=destination.parent, prefix=".reconcile-") as folder:
-        staged = Path(folder) / "report.sqlite"
-        with closing(sqlite3.connect(staged)) as output:
-            db.backup(output)
-        # An exclusive hard link also handles two writers racing for the same name.
-        try:
-            destination.hardlink_to(staged)
-        except FileExistsError as exc:
-            raise ValueError(f"Snapshot already exists: {destination}") from exc
+    with (
+        staged_export(destination, label="Snapshot") as staged,
+        closing(sqlite3.connect(staged)) as output,
+    ):
+        db.backup(output)
 
 
 def analyze(
