@@ -63,7 +63,7 @@ The benchmark checks every output column against the generated orders. It warms 
 
 ## Can the total match while individual orders are wrong?
 
-Yes. In a separate [synthetic export](sample/reported.csv), A100 is $5 too high and A101 is $5 too low. Both systems show $210, so a check on total revenue alone would pass.
+Yes. A separate [synthetic export](sample/reported.csv) and the source data both show $210 in net sales. Comparing each order reveals **$10 in absolute differences**.
 
 ```sh
 python reconcile.py --compare sample/reported.csv
@@ -71,16 +71,27 @@ python reconcile.py --compare sample/reported.csv
 
 ```text
 Expected $210.00 | Reported $210.00 | Difference $0.00 (CAD)
+Orders flagged 2 | Sum of absolute differences $10.00 (CAD)
 Order  Status         Expected     Reported
 A100   mismatch         $95.00      $100.00
 A101   mismatch         $75.00       $70.00
 ```
 
+A100 is $5 too high and A101 is $5 too low. Those errors cancel in the grand total. Taking the absolute value **before** summing counts both discrepancies. The $10 measures how much the order records disagree, even though net sales are unchanged.
+
 The command exits with **1** because two orders disagree. To see it pass, copy the export and change A100 to `9500` and A101 to `7500`, then compare the corrected file.
 
 Use the header `order_id,net_cents` with one row per order and signed integer cents. The check compares IDs in both directions, regardless of row order. A missing order and a reported zero are different. Duplicate IDs make the export ambiguous and fail validation.
 
-For a pipeline, add `--json` and read `comparison.differences`. Each entry gives the order ID, status (`missing`, `unexpected` or `mismatch`), and expected and reported amounts. An absent amount is `null`. The signed total difference is reported minus expected. [CLI tests](test_compare.py) cover the three exit codes.
+Add `--json` to read these fields in `comparison`.
+
+| Field | Meaning | Sample |
+| --- | --- | --- |
+| `difference_cents` | Reported total minus expected total | 0 |
+| `sum_absolute_differences_cents` | Sum of the absolute differences across all order IDs | 1000 |
+| `differences` | Each flagged ID, its status (`missing`, `unexpected` or `mismatch`) and both amounts | A100 and A101 |
+
+The calculation treats a missing amount as zero. The detail row keeps that amount as `null`. If a $95 sale moves to the wrong ID, the missing ID and the unexpected ID each contribute $95 to the absolute sum. Even an extra ID worth $0 fails the check, so use the [exit code](test_compare.py) to decide whether the report passes.
 
 | Exit | Meaning |
 | --- | --- |

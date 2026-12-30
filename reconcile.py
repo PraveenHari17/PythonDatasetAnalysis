@@ -143,6 +143,7 @@ def compare_orders(orders, path: Path) -> dict:
         reported[order_id] = amount
 
     differences = []
+    absolute_total = 0
     for order_id in sorted(expected.keys() | reported.keys()):
         if order_id not in reported:
             status = "missing"
@@ -152,6 +153,8 @@ def compare_orders(orders, path: Path) -> dict:
             status = "mismatch"
         else:
             continue
+        # Default to zero only for arithmetic. Keep missing amounts as None below.
+        absolute_total += abs(reported.get(order_id, 0) - expected.get(order_id, 0))
         differences.append(
             {
                 "order_id": order_id,
@@ -167,6 +170,7 @@ def compare_orders(orders, path: Path) -> dict:
         "expected_total_cents": expected_total,
         "reported_total_cents": reported_total,
         "difference_cents": reported_total - expected_total,
+        "sum_absolute_differences_cents": absolute_total,
         "differences": differences,
     }
 
@@ -201,6 +205,11 @@ def print_comparison(comparison):
         f"Difference {dollars(comparison['difference_cents'])} (CAD)"
     )
     differences = comparison["differences"]
+    absolute_total = dollars(comparison["sum_absolute_differences_cents"])
+    print(
+        f"Orders flagged {len(differences)} | "
+        f"Sum of absolute differences {absolute_total} (CAD)"
+    )
     if not differences:
         print("All orders match.")
         return
