@@ -67,6 +67,7 @@ def analyze(
     include_rows: bool = False,
     compare: Path | None = None,
     snapshot: Path | None = None,
+    explain_join: bool = False,
 ) -> dict:
     """Build an isolated report. A bad input invalidates the whole batch."""
     with closing(sqlite3.connect(":memory:")) as db:
@@ -114,6 +115,16 @@ def analyze(
                 raise ValueError(f"Refunds exceed sales for {row['order_id']}")
         totals = {key: sum(row[key] for row in orders) for key in MONEY}
         report = {"orders": orders, "totals": totals}
+        if explain_join or snapshot is not None:
+            diagnostics = (ROOT / "join_diagnostics.sql").read_text(encoding="utf-8")
+            db.execute("CREATE VIEW join_diagnostics AS " + diagnostics)
+        if explain_join:
+            report["join_diagnostics"] = [
+                dict(row)
+                for row in db.execute(
+                    "SELECT * FROM join_diagnostics ORDER BY order_id"
+                )
+            ]
         if include_rows:
             report["lines"] = [
                 dict(row)
@@ -192,6 +203,25 @@ def print_report(report):
     )
 
 
+def print_join_diagnostics(rows):
+    if not rows:
+        print("The raw join counts each sale and refund once.")
+        return
+    width = max(5, max(len(row["order_id"]) for row in rows))
+    print("\nAmounts counted more than once by the raw join (CAD)")
+    print(
+        f"{'Order':<{width}} {'Joined rows':>12} {'Extra sales':>14} "
+        f"{'Extra refunds':>14} {'Net error':>12}"
+    )
+    for row in rows:
+        print(
+            f"{row['order_id']:<{width}} {row['joined_rows']:>12} "
+            f"{dollars(row['extra_sales_cents']):>14} "
+            f"{dollars(row['extra_refunds_cents']):>14} "
+            f"{dollars(row['net_error_cents']):>12}"
+        )
+
+
 def print_comparison(comparison):
     def display(cents):
         return dollars(cents) if cents is not None else "--"
@@ -232,6 +262,11 @@ def main():
         "--json", action="store_true", help="Emit totals and source rows as JSON"
     )
     parser.add_argument(
+        "--explain-join",
+        action="store_true",
+        help="Show sales and refunds repeated by the raw join, even when net sales match.",
+    )
+    parser.add_argument(
         "--compare",
         type=Path,
         metavar="FILE",
@@ -241,7 +276,7 @@ def main():
         "--snapshot",
         type=Path,
         metavar="FILE",
-        help="Save validated inputs and the order_totals view in a new SQLite file.",
+        help="Save validated inputs, order totals and join diagnostics in a new SQLite file.",
     )
     args = parser.parse_args()
     try:
@@ -250,6 +285,7 @@ def main():
             include_rows=args.json,
             compare=args.compare,
             snapshot=args.snapshot,
+            explain_join=args.explain_join,
         )
     except (OSError, ValueError, sqlite3.Error, csv.Error) as exc:
         parser.error(str(exc))
@@ -259,6 +295,8 @@ def main():
         print_comparison(report["comparison"])
     else:
         print_report(report)
+    if args.explain_join and not args.json:
+        print_join_diagnostics(report["join_diagnostics"])
     if args.compare and report["comparison"]["differences"]:
         return 1
     return 0

@@ -38,6 +38,24 @@ For **A100**, two sales lines and two refunds create four pairs. Both sales and 
 
 [The fix](reconcile.sql) sums each table separately by order ID, then joins the two results. A left join keeps A102 even though it has no refunds. The query also predicts the raw join's result from the row counts, so it can diagnose the error without building every pair. A regression test runs the raw join on the sample to check that prediction.
 
+## Can a bad join give the right answer?
+
+Yes. Both queries report **$50 net** for [order B200](sample/cancellation). The raw join counts an extra $100 in sales and subtracts an extra $100 in refunds. Even a check of each order's net would miss this.
+
+```sh
+python reconcile.py sample/cancellation --explain-join
+```
+
+| B200 (CAD) | Sales | Refunds | Net |
+| --- | ---: | ---: | ---: |
+| Source records | $100 | $50 | $50 |
+| Raw join | $200 | $150 | $50 |
+| Overcount | $100 | $100 | $0 |
+
+Three sales lines and two refunds produce six pairs. Each sale appears twice and each refund appears three times. The [diagnostic query](join_diagnostics.sql) uses these counts to check sales and refunds separately. It lists only orders where the raw join repeats an amount.
+
+Run `python reconcile.py --explain-join` on the original batch to see how A100 and A101 produce the $90 error. Add `--json` to read the `join_diagnostics` array in cents. The [tests](test_join_diagnostics.py) check the predictions against an actual left join.
+
 ## How many rows does the join produce?
 
 Two batches can each contain 5,100 source rows and still produce very different joins. Run the [SQLite benchmark](benchmark.py) from the repository root to see why.
@@ -125,13 +143,12 @@ Save the sample as a standalone SQLite database to investigate the $90 discrepan
 python reconcile.py --snapshot audit.sqlite
 ```
 
-Open `audit.sqlite` in a SQLite client and run this query. The `order_totals` view uses the same [SQL](reconcile.sql) as the CLI. The `lines` and `refunds` tables let you trace each amount back to its source.
+Open `audit.sqlite` in a SQLite client and run this query. Each new snapshot includes the `join_diagnostics` view over [order_totals](reconcile.sql). The `lines` and `refunds` tables let you trace each amount back to its source.
 
 ```sql
-SELECT order_id, net_cents, naive_net_cents - net_cents AS error_cents
-FROM order_totals
-WHERE naive_net_cents <> net_cents
-ORDER BY ABS(naive_net_cents - net_cents) DESC, order_id;
+SELECT order_id, joined_rows, extra_sales_cents, extra_refunds_cents, net_error_cents
+FROM join_diagnostics
+ORDER BY ABS(net_error_cents) DESC, order_id;
 ```
 
 The two rows explain the difference in cents. A100 contributes +9,500 and A101 contributes −500.
