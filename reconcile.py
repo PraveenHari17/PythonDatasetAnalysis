@@ -22,31 +22,62 @@ SCHEMA = """
 MONEY = ("gross_cents", "refund_cents", "net_cents", "naive_net_cents")
 
 
-def read_rows(path, header):
-    """Trim fields and validate the contract before SQLite can coerce types."""
+def parse_row(row, header, location):
+    """Trim fields and validate types before comparing records or loading SQLite."""
+    fields = [cell.strip() for cell in row]
+    if len(fields) != len(header) or not all(fields):
+        raise ValueError(f"{location} requires {len(header)} nonempty fields")
+    for i, field in enumerate(header):
+        if field.endswith("_id"):
+            if not fields[i].isprintable():
+                raise ValueError(f"{location} requires a printable {field}")
+            continue
+        value = fields[i]
+        # A report under review can contain a negative or zero net.
+        signed = field == "net_cents"
+        digits = value[1:] if signed and value[0] in "+-" else value
+        if not digits.isascii() or not digits.isdecimal():
+            raise ValueError(f"{location} requires an integer for {field}")
+        fields[i] = int(value)
+        if not signed and fields[i] <= 0:
+            raise ValueError(f"{location} requires a positive {field}")
+    return tuple(fields)
+
+
+def read_rows(path, header, *, key_fields):
+    """Validate one CSV and retain the first normalized record for each key."""
+    key_indices = [header.index(name) for name in key_fields]
+    first_seen = {}
     with path.open(encoding="utf-8-sig", newline="") as source:
         reader = csv.reader(source, strict=True)
         if next(reader, None) != header:
             raise ValueError(f"{path.name} requires the header {','.join(header)}")
-        for row in reader:
-            fields = [cell.strip() for cell in row]
-            location = f"{path.name} line {reader.line_num}"
-            if len(fields) != len(header) or not all(fields):
-                raise ValueError(f"{location} requires {len(header)} nonempty fields")
-            for i, field in enumerate(header):
-                if field.endswith("_id"):
-                    if not fields[i].isprintable():
-                        raise ValueError(f"{location} requires a printable {field}")
-                    continue
-                value = fields[i]
-                # A report under review can contain a negative or zero net.
-                signed = field == "net_cents"
-                digits = value[1:] if signed and value[0] in "+-" else value
-                if not digits.isascii() or not digits.isdecimal():
-                    raise ValueError(f"{location} requires an integer for {field}")
-                fields[i] = int(value)
-                if not signed and fields[i] <= 0:
-                    raise ValueError(f"{location} requires a positive {field}")
+        while True:
+            # A quoted record can span multiple physical lines.
+            line = reader.line_num + 1
+            row = next(reader, None)
+            if row is None:
+                return
+            location = f"{path.name} line {line}"
+            fields = parse_row(row, header, location)
+            key = tuple(fields[i] for i in key_indices)
+            if key in first_seen:
+                first_line, original = first_seen[key]
+                changed = [
+                    name
+                    for name, old, new in zip(header, original, fields, strict=True)
+                    if old != new
+                ]
+                detail = (
+                    f"Values differ in {', '.join(changed)}."
+                    if changed
+                    else "All values match after normalization."
+                )
+                raise ValueError(
+                    f"{location} repeats key ({', '.join(key_fields)}) "
+                    f"from line {first_line}. {detail}"
+                )
+            first_seen[key] = (line, fields)
             yield fields
 
 
@@ -79,12 +110,15 @@ def analyze(
                 read_rows(
                     directory / "lines.csv",
                     ["order_id", "line_id", "quantity", "unit_cents"],
+                    key_fields=("order_id", "line_id"),
                 ),
             )
             db.executemany(
                 "INSERT INTO refunds VALUES (?, ?, ?)",
                 read_rows(
-                    directory / "refunds.csv", ["refund_id", "order_id", "amount_cents"]
+                    directory / "refunds.csv",
+                    ["refund_id", "order_id", "amount_cents"],
+                    key_fields=("refund_id",),
                 ),
             )
             orphan = db.execute(
@@ -144,11 +178,9 @@ def analyze(
 def compare_orders(orders, path: Path) -> dict:
     """Check both directions so a missing order cannot hide behind a matching total."""
     expected = {row["order_id"]: row["net_cents"] for row in orders}
-    reported = {}
-    for order_id, amount in read_rows(path, ["order_id", "net_cents"]):
-        if order_id in reported:
-            raise ValueError(f"{path.name} repeats order {order_id}")
-        reported[order_id] = amount
+    reported = dict(
+        read_rows(path, ["order_id", "net_cents"], key_fields=("order_id",))
+    )
 
     differences = []
     absolute_total = 0

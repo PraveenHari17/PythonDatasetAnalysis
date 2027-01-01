@@ -135,6 +135,20 @@ The second command exports the bundled sample, including source rows and totals 
 
 The [loader](reconcile.py) rejects missing fields, duplicate keys, unknown orders, refunds above an order's gross sales, and nonpositive or fractional quantities and cents. It creates a fresh in-memory database for each run. Use small batches in a single currency. This example treats net sales as line totals less refunds and excludes taxes, shipping and exchange rates.
 
+### Trace a duplicate key
+
+The [conflicting export](sample/invalid/duplicate_order.csv) reports A100 twice, first at $100 and then at $95. Keeping the last row would make every order match and hide the conflict. Run the comparison to locate both records.
+
+```sh
+python reconcile.py --compare sample/invalid/duplicate_order.csv
+```
+
+```text
+duplicate_order.csv line 5 repeats key (order_id) from line 2. Values differ in net_cents.
+```
+
+The command exits with code 2 and writes no report or snapshot. The loader keeps the first record for each key in memory while reading that file. It trims spaces and parses amounts and quantities as integers before comparing values. On a repeat, it lists the changed columns or says that all values match. [Tests](test_duplicate_keys.py) cover all three files and check that line numbers point to the start of each record.
+
 ## Query a snapshot
 
 Save the sample as a standalone SQLite database to investigate the $90 discrepancy after the CLI exits.
